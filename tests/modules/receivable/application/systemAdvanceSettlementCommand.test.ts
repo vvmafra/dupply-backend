@@ -8,6 +8,7 @@ import { executeRiskDecision } from "../../../../src/modules/receivable/applicat
 import { executeSellerDecision } from "../../../../src/modules/receivable/application/commands/sellerDecisionCommand.js";
 import { executeSubmitReceivable } from "../../../../src/modules/receivable/application/commands/submitReceivableCommand.js";
 import { executeUpdateReceivableDraft } from "../../../../src/modules/receivable/application/commands/updateReceivableDraftCommand.js";
+import { parseStatusHistory } from "../../../../src/modules/receivable/application/receivableHelpers.js";
 import { receivables } from "../../../../src/infra/database/schema.runtime.js";
 import { RECEIVABLE_STATUS } from "../../../../src/modules/receivable/domain/transitions.js";
 import {
@@ -32,8 +33,8 @@ async function confirmedReceivable(deps: Awaited<ReturnType<typeof createTestCon
   await executeRiskDecision(deps, {
     receivableId: id,
     actorRole: "risk_analyst",
-    decision: "offer",
-    proposedValue: 450,
+    decision: "approve",
+    approvedDiscountBps: 300,
   });
   await executeSellerDecision(deps, {
     receivableId: id,
@@ -44,23 +45,37 @@ async function confirmedReceivable(deps: Awaited<ReturnType<typeof createTestCon
   return id;
 }
 
-test("system advance confirmed → processing → completed", async () => {
+test("system advance confirmed -> in_offering -> confirmed (rollback) -> in_offering -> funded", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);
     const id = await confirmedReceivable(deps, sellerId);
     const [confirmedRow] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
     assert.equal(confirmedRow?.status, RECEIVABLE_STATUS.CONFIRMED);
+
     await executeSystemAdvanceSettlement(deps, {
       receivableId: id,
-      targetStatus: RECEIVABLE_STATUS.PROCESSING,
+      targetStatus: RECEIVABLE_STATUS.IN_OFFERING,
+    });
+    // Rollback to confirmed (e.g., offer 1 failed)
+    await executeSystemAdvanceSettlement(deps, {
+      receivableId: id,
+      targetStatus: RECEIVABLE_STATUS.CONFIRMED,
+    });
+    // Offer 2 opens and funds
+    await executeSystemAdvanceSettlement(deps, {
+      receivableId: id,
+      targetStatus: RECEIVABLE_STATUS.IN_OFFERING,
     });
     await executeSystemAdvanceSettlement(deps, {
       receivableId: id,
-      targetStatus: RECEIVABLE_STATUS.COMPLETED,
+      targetStatus: RECEIVABLE_STATUS.FUNDED,
     });
+
     const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
-    assert.equal(row?.status, RECEIVABLE_STATUS.COMPLETED);
+    assert.equal(row?.status, RECEIVABLE_STATUS.FUNDED);
+    const history = parseStatusHistory(row?.statusHistory ?? null);
+    assert.equal(history.filter((e) => e.to === RECEIVABLE_STATUS.CONFIRMED).length, 2);
   } finally {
     await handle.close();
   }

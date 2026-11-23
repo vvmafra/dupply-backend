@@ -63,8 +63,8 @@ async function confirmedReceivable(deps: AppDeps, sellerId: string): Promise<str
   await executeRiskDecision(deps, {
     receivableId: id,
     actorRole: "risk_analyst",
-    decision: "offer",
-    proposedValue: 450,
+    decision: "approve",
+    approvedDiscountBps: 300,
   });
   await executeSellerDecision(deps, {
     receivableId: id,
@@ -81,7 +81,7 @@ test("internal routes without API key return 401", async () => {
     const res = await app.inject({
       method: "POST",
       url: "/v1/internal/receivables/x/advance-settlement",
-      payload: { targetStatus: "processing" },
+      payload: { targetStatus: "in_offering" },
     });
     assert.equal(res.statusCode, 401);
   } finally {
@@ -90,7 +90,7 @@ test("internal routes without API key return 401", async () => {
   }
 });
 
-test("full lifecycle without payer magic-link gate", async () => {
+test("full lifecycle: confirmed -> in_offering -> funded -> settled", async () => {
   const { app, deps, handle } = await createInternalApp();
   try {
     const { sellerId } = await setupActiveSeller(deps);
@@ -103,7 +103,7 @@ test("full lifecycle without payer magic-link gate", async () => {
       method: "POST",
       url: `/v1/internal/receivables/${id}/advance-settlement`,
       headers: { "x-dupply-api-key": API_KEY },
-      payload: { targetStatus: "processing" },
+      payload: { targetStatus: "in_offering" },
     });
     assert.equal(res.statusCode, 200);
 
@@ -111,7 +111,7 @@ test("full lifecycle without payer magic-link gate", async () => {
       method: "POST",
       url: `/v1/internal/receivables/${id}/advance-settlement`,
       headers: { "x-dupply-api-key": API_KEY },
-      payload: { targetStatus: "completed" },
+      payload: { targetStatus: "funded" },
     });
     assert.equal(res.statusCode, 200);
 
@@ -124,14 +124,14 @@ test("full lifecycle without payer magic-link gate", async () => {
     assert.equal(res.statusCode, 200);
 
     const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
-    assert.equal(row?.status, "payer_settled");
+    assert.equal(row?.status, "settled");
   } finally {
     await app.close();
     await handle.close();
   }
 });
 
-test("happy path advance and payer settlement via internal routes", async () => {
+test("overdue then settled_by_coobligation via internal routes", async () => {
   const { app, deps, handle } = await createInternalApp();
   try {
     const { sellerId } = await setupActiveSeller(deps);
@@ -141,7 +141,7 @@ test("happy path advance and payer settlement via internal routes", async () => 
       method: "POST",
       url: `/v1/internal/receivables/${id}/advance-settlement`,
       headers: { "x-dupply-api-key": API_KEY },
-      payload: { targetStatus: "processing" },
+      payload: { targetStatus: "in_offering" },
     });
     assert.equal(res.statusCode, 200);
 
@@ -149,7 +149,7 @@ test("happy path advance and payer settlement via internal routes", async () => 
       method: "POST",
       url: `/v1/internal/receivables/${id}/advance-settlement`,
       headers: { "x-dupply-api-key": API_KEY },
-      payload: { targetStatus: "completed" },
+      payload: { targetStatus: "funded" },
     });
     assert.equal(res.statusCode, 200);
 
@@ -157,12 +157,20 @@ test("happy path advance and payer settlement via internal routes", async () => 
       method: "POST",
       url: `/v1/internal/receivables/${id}/payer-settlement`,
       headers: { "x-dupply-api-key": API_KEY },
-      payload: { outcome: "settled" },
+      payload: { outcome: "overdue" },
+    });
+    assert.equal(res.statusCode, 200);
+
+    res = await app.inject({
+      method: "POST",
+      url: `/v1/internal/receivables/${id}/payer-settlement`,
+      headers: { "x-dupply-api-key": API_KEY },
+      payload: { outcome: "settled_by_coobligation" },
     });
     assert.equal(res.statusCode, 200);
 
     const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
-    assert.equal(row?.status, "payer_settled");
+    assert.equal(row?.status, "settled_by_coobligation");
   } finally {
     await app.close();
     await handle.close();

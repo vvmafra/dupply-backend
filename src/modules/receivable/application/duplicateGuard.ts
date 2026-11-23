@@ -8,7 +8,9 @@ import { RECEIVABLE_ERROR_CODES, ReceivableError } from "../domain/errors.js";
 
 export type AssertNoDuplicateInput = {
   sellerId: string;
-  keys: MaterializedBusinessKeys;
+  keys: Pick<MaterializedBusinessKeys, "normalizedBillNumber" | "normalizedFiscalDocumentKey"> & {
+    canonicalBusinessKey?: string | null;
+  };
   excludeReceivableId?: string;
 };
 
@@ -16,8 +18,8 @@ export async function assertNoActiveReceivableDuplicate(
   deps: AppDeps,
   input: AssertNoDuplicateInput,
 ): Promise<void> {
-  const { normalizedBillNumber, normalizedFiscalDocumentKey } = input.keys;
-  if (!normalizedBillNumber && !normalizedFiscalDocumentKey) return;
+  const { normalizedBillNumber, normalizedFiscalDocumentKey, canonicalBusinessKey } = input.keys;
+  if (!normalizedBillNumber && !normalizedFiscalDocumentKey && !canonicalBusinessKey) return;
 
   const conditions = [
     eq(receivables.sellerId, input.sellerId),
@@ -34,6 +36,9 @@ export async function assertNoActiveReceivableDuplicate(
       : undefined,
     normalizedFiscalDocumentKey
       ? eq(receivables.normalizedFiscalDocumentKey, normalizedFiscalDocumentKey)
+      : undefined,
+    canonicalBusinessKey
+      ? eq(receivables.canonicalBusinessKey, canonicalBusinessKey)
       : undefined,
   );
   if (!keyMatch) return;
@@ -61,5 +66,6 @@ export function isReceivableUniqueViolation(error: unknown): "bill" | "fiscal" |
   if (!msg.includes("unique") && !msg.includes("constraint")) return null;
   if (msg.includes("receivables_seller_bill_active_unique")) return "bill";
   if (msg.includes("receivables_seller_fiscal_key_active_unique")) return "fiscal";
+  if (msg.includes("receivables_canonical_business_key_active_unique")) return "fiscal";
   return "bill";
 }

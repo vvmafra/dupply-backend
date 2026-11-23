@@ -7,11 +7,14 @@ import {
   RECEIVABLE_STATUS,
   type ReceivableStatus,
 } from "../../domain/transitions.js";
-import { loadReceivableOrThrow } from "../receivableHelpers.js";
+import { appendStatusHistory, loadReceivableOrThrow } from "../receivableHelpers.js";
 
 export type SystemAdvanceInput = {
   receivableId: string;
-  targetStatus: typeof RECEIVABLE_STATUS.PROCESSING | typeof RECEIVABLE_STATUS.COMPLETED;
+  targetStatus:
+    | typeof RECEIVABLE_STATUS.IN_OFFERING
+    | typeof RECEIVABLE_STATUS.CONFIRMED
+    | typeof RECEIVABLE_STATUS.FUNDED;
 };
 
 export async function executeSystemAdvanceSettlement(
@@ -22,8 +25,20 @@ export async function executeSystemAdvanceSettlement(
   const from = row.status as ReceivableStatus;
   assertReceivableTransition(from, input.targetStatus, { kind: "system" });
 
+  const now = new Date();
   await deps.db
     .update(receivables)
-    .set({ status: input.targetStatus, updatedAt: new Date() })
+    .set({
+      status: input.targetStatus,
+      statusHistory: appendStatusHistory(row.statusHistory, {
+        from,
+        to: input.targetStatus,
+        actorKind: "system",
+        actorId: null,
+        actorRole: null,
+        timestamp: now.toISOString(),
+      }),
+      updatedAt: now,
+    })
     .where(eq(receivables.id, input.receivableId));
 }

@@ -13,11 +13,11 @@ import {
   RECEIVABLE_STATUS,
   type ReceivableStatus,
 } from "../../domain/transitions.js";
-import { loadReceivableOrThrow } from "../receivableHelpers.js";
+import { appendStatusHistory, loadReceivableOrThrow } from "../receivableHelpers.js";
 
 export type SystemPayerSettlementInput = {
   receivableId: string;
-  outcome: "settled" | "overdue";
+  outcome: "settled" | "overdue" | "settled_by_coobligation";
 };
 
 export async function executeSystemPayerSettlement(
@@ -28,22 +28,35 @@ export async function executeSystemPayerSettlement(
   const from = row.status as ReceivableStatus;
 
   let to: ReceivableStatus;
-  if (from === RECEIVABLE_STATUS.COMPLETED) {
-    to =
-      input.outcome === "settled" ? RECEIVABLE_STATUS.PAYER_SETTLED : RECEIVABLE_STATUS.OVERDUE;
-  } else if (from === RECEIVABLE_STATUS.OVERDUE && input.outcome === "settled") {
-    to = RECEIVABLE_STATUS.PAYER_SETTLED;
+  if (from === RECEIVABLE_STATUS.FUNDED) {
+    if (input.outcome === "settled") {
+      to = RECEIVABLE_STATUS.SETTLED;
+    } else if (input.outcome === "overdue") {
+      to = RECEIVABLE_STATUS.OVERDUE;
+    } else {
+      throw new Error("invalid_payer_settlement_transition");
+    }
+  } else if (from === RECEIVABLE_STATUS.OVERDUE) {
+    if (input.outcome === "settled") {
+      to = RECEIVABLE_STATUS.SETTLED;
+    } else if (input.outcome === "settled_by_coobligation") {
+      to = RECEIVABLE_STATUS.SETTLED_BY_COOBLIGATION;
+    } else {
+      throw new Error("invalid_payer_settlement_transition");
+    }
   } else {
     throw new Error("invalid_payer_settlement_transition");
   }
 
   assertReceivableTransition(from, to, { kind: "system" });
 
-  // 1. Fetch investments and investors if we are transitioning to settled
+  // 1. Fetch investments and investors if we are transitioning to settled / settled_by_coobligation
   let activeInvestments: any[] = [];
   let investorsList: any[] = [];
+  const isSettling =
+    to === RECEIVABLE_STATUS.SETTLED || to === RECEIVABLE_STATUS.SETTLED_BY_COOBLIGATION;
 
-  if (to === RECEIVABLE_STATUS.PAYER_SETTLED) {
+  if (isSettling) {
     activeInvestments = await deps.db
       .select()
       .from(investorInvestments)
@@ -64,10 +77,18 @@ export async function executeSystemPayerSettlement(
   }
 
   const now = new Date();
+  const updatedHistory = appendStatusHistory(row.statusHistory, {
+    from,
+    to,
+    actorKind: "system",
+    actorId: null,
+    actorRole: null,
+    timestamp: now.toISOString(),
+  });
 
   // 2. Execute updates and payout inside transaction
   await runTransaction(deps.db, deps.config.DATABASE_URL, (tx, exec) => {
-    if (to === RECEIVABLE_STATUS.PAYER_SETTLED && activeInvestments.length > 0) {
+    if (isSettling && activeInvestments.length > 0) {
       executePayoutWrites(tx, exec, {
         receivableId: input.receivableId,
         yieldRateAnnual: Number(row.yieldRateAnnual || 0),
@@ -80,7 +101,11 @@ export async function executeSystemPayerSettlement(
     exec(
       tx
         .update(receivables)
-        .set({ status: to, updatedAt: now })
+        .set({
+          status: to,
+          statusHistory: updatedHistory,
+          updatedAt: now,
+        })
         .where(eq(receivables.id, input.receivableId)),
     );
   });

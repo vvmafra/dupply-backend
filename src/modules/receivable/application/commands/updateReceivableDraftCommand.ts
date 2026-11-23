@@ -2,6 +2,8 @@ import { eq } from "drizzle-orm";
 
 import type { AppDeps } from "../../../../compose/deps.js";
 import { receivables } from "../../../../infra/database/schema.runtime.js";
+import { loadSellerOrThrow, parseJson } from "../../../seller/application/sellerHelpers.js";
+import type { CompanyMetaData } from "../../../seller/domain/types.js";
 import {
   assertCanUpdateReceivableDraft,
   assertSellerOwnsReceivable,
@@ -36,6 +38,9 @@ export async function executeUpdateReceivableDraft(
   assertSellerOwnsReceivable({ profileId: input.profileId }, row);
   assertCanUpdateReceivableDraft(row);
 
+  const seller = await loadSellerOrThrow(deps, row.sellerId);
+  const sellerCnpj = parseJson<CompanyMetaData>(seller.companyMetaData).cnpj ?? "";
+
   const existing = parseReceivableMetaData(row.receivableMetaData) ?? {};
   const merged =
     input.receivableMetaData !== undefined
@@ -44,11 +49,12 @@ export async function executeUpdateReceivableDraft(
 
   const { receivableMetaData, materializedKeys } =
     input.receivableMetaData !== undefined
-      ? prepareReceivableMetaDataForWrite(merged)
+      ? prepareReceivableMetaDataForWrite(merged, sellerCnpj)
       : {
           receivableMetaData: row.receivableMetaData,
           materializedKeys: deriveMaterializedBusinessKeys(
             parseReceivableMetaData(row.receivableMetaData),
+            sellerCnpj,
           ),
         };
 
@@ -66,6 +72,7 @@ export async function executeUpdateReceivableDraft(
       .set({
         value: input.value !== undefined ? valueReaisToDbCentsText(input.value) : row.value,
         receivableMetaData,
+        canonicalBusinessKey: materializedKeys.canonicalBusinessKey,
         normalizedBillNumber: materializedKeys.normalizedBillNumber,
         normalizedFiscalDocumentKey: materializedKeys.normalizedFiscalDocumentKey,
         updatedAt: new Date(),

@@ -173,19 +173,28 @@ export const receivables = pgTable(
   "receivables",
   {
     id: text("id").primaryKey(),
-    status: text("status").notNull(),
+    status: text("status").notNull().default("draft"),
     sellerId: text("seller_id").notNull().references(() => sellers.id),
     payerId: text("payer_id").notNull().references(() => payers.id),
     receivableMetaData: text("receivable_meta_data"),
+    canonicalBusinessKey: text("canonical_business_key"),
     aiReport: text("ai_report"),
     aiReportPdfUrl: text("ai_report_pdf_url"),
+    aiRiskScore: integer("ai_risk_score"),
     normalizedBillNumber: text("normalized_bill_number"),
     normalizedFiscalDocumentKey: text("normalized_fiscal_document_key"),
     value: text("value").notNull(),
     proposedValue: text("proposed_value"),
+    approvedDiscountBps: integer("approved_discount_bps"),
+    netSellerValueCents: integer("net_seller_value_cents"),
+    reviewedByAnalystId: text("reviewed_by_analyst_id"),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     statusHistory: text("status_history"),
+    /** @deprecated Will move to offers table in MAR-7 */
     fundedCents: integer("funded_cents").notNull().default(0),
+    /** @deprecated Will move to offers table in MAR-7 */
     targetFundingCents: integer("target_funding_cents").notNull().default(0),
+    /** @deprecated Will move to offers table in MAR-7 */
     yieldRateAnnual: real("yield_rate_annual").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -197,19 +206,27 @@ export const receivables = pgTable(
     index("receivables_status_idx").on(t.status),
     index("receivables_seller_bill_idx").on(t.sellerId, t.normalizedBillNumber),
     index("receivables_seller_fiscal_key_idx").on(t.sellerId, t.normalizedFiscalDocumentKey),
+    index("receivables_canonical_business_key_idx").on(t.canonicalBusinessKey),
     uniqueIndex("receivables_seller_bill_active_unique")
       .on(t.sellerId, t.normalizedBillNumber)
       .where(
         sql`${t.deletedAt} IS NULL
           AND ${t.normalizedBillNumber} IS NOT NULL
-          AND ${t.status} IN ('created','under_review','offer','confirmed','funding','funded','processing','completed','overdue')`,
+          AND ${t.status} NOT IN ('reproved','seller_rejected','rejected')`,
       ),
     uniqueIndex("receivables_seller_fiscal_key_active_unique")
       .on(t.sellerId, t.normalizedFiscalDocumentKey)
       .where(
         sql`${t.deletedAt} IS NULL
           AND ${t.normalizedFiscalDocumentKey} IS NOT NULL
-          AND ${t.status} IN ('created','under_review','offer','confirmed','funding','funded','processing','completed','overdue')`,
+          AND ${t.status} NOT IN ('reproved','seller_rejected','rejected')`,
+      ),
+    uniqueIndex("receivables_canonical_business_key_active_unique")
+      .on(t.canonicalBusinessKey)
+      .where(
+        sql`${t.deletedAt} IS NULL
+          AND ${t.canonicalBusinessKey} IS NOT NULL
+          AND ${t.status} NOT IN ('reproved','seller_rejected','rejected')`,
       ),
   ],
 );

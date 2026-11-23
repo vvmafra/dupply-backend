@@ -6,9 +6,10 @@ import { eq } from "drizzle-orm";
 import { executeRiskDecision } from "../../../../src/modules/receivable/application/commands/riskDecisionCommand.js";
 import { executeSubmitReceivable } from "../../../../src/modules/receivable/application/commands/submitReceivableCommand.js";
 import { executeUpdateReceivableDraft } from "../../../../src/modules/receivable/application/commands/updateReceivableDraftCommand.js";
+import { parseStatusHistory } from "../../../../src/modules/receivable/application/receivableHelpers.js";
 import { receivables } from "../../../../src/infra/database/schema.runtime.js";
 import { RECEIVABLE_ERROR_CODES, ReceivableError } from "../../../../src/modules/receivable/domain/errors.js";
-import { RECEIVABLE_STATUS } from "../../../../src/modules/receivable/domain/transitions.js";
+import { RECEIVABLE_STATUS, ReceivableTransitionError } from "../../../../src/modules/receivable/domain/transitions.js";
 import {
   completeReceivableMetaData,
   createDraftReceivable,
@@ -31,26 +32,59 @@ async function submitDraft(deps: Awaited<ReturnType<typeof createTestContext>>["
   return id;
 }
 
-test("risk offer sets proposedValue and status offer", async () => {
+test("human risk analyst approval with approvedDiscountBps sets proposal_ready, netSellerValueCents, and analyst attribution", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);
     const id = await submitDraft(deps, sellerId);
     await executeRiskDecision(deps, {
       receivableId: id,
+      actorId: "analyst-human-1",
       actorRole: "risk_analyst",
-      decision: "offer",
-      proposedValue: 450,
+      decision: "approve",
+      approvedDiscountBps: 300, // 3% of R$ 500,00 (50000 cents) -> R$ 485,00 (48500 cents)
     });
     const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
-    assert.equal(row?.status, RECEIVABLE_STATUS.OFFER);
-    assert.equal(row?.proposedValue, "45000");
+    assert.equal(row?.status, RECEIVABLE_STATUS.PROPOSAL_READY);
+    assert.equal(row?.approvedDiscountBps, 300);
+    assert.equal(row?.netSellerValueCents, 48500);
+    assert.equal(row?.proposedValue, "48500");
+    assert.equal(row?.reviewedByAnalystId, "analyst-human-1");
+    assert.ok(row?.reviewedAt);
+
+    const history = parseStatusHistory(row?.statusHistory ?? null);
+    const lastEvent = history[history.length - 1];
+    assert.equal(lastEvent?.from, RECEIVABLE_STATUS.UNDER_REVIEW);
+    assert.equal(lastEvent?.to, RECEIVABLE_STATUS.PROPOSAL_READY);
+    assert.equal(lastEvent?.actorId, "analyst-human-1");
+    assert.equal(lastEvent?.actorRole, "risk_analyst");
   } finally {
     await handle.close();
   }
 });
 
-test("offer without proposedValue throws", async () => {
+test("AI agent (risk_analyst_agent) is rejected by executeRiskDecision", async () => {
+  const { deps, handle } = await createTestContext();
+  try {
+    const { sellerId } = await setupActiveSeller(deps);
+    const id = await submitDraft(deps, sellerId);
+    await assert.rejects(
+      () =>
+        executeRiskDecision(deps, {
+          receivableId: id,
+          actorId: "ai-agent",
+          actorRole: "risk_analyst_agent",
+          decision: "approve",
+          approvedDiscountBps: 300,
+        }),
+      ReceivableTransitionError,
+    );
+  } finally {
+    await handle.close();
+  }
+});
+
+test("approval without discount or proposedValue throws", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);
@@ -60,7 +94,7 @@ test("offer without proposedValue throws", async () => {
         executeRiskDecision(deps, {
           receivableId: id,
           actorRole: "risk_analyst",
-          decision: "offer",
+          decision: "approve",
         }),
       (e: unknown) => {
         assert.ok(e instanceof ReceivableError);
@@ -73,7 +107,7 @@ test("offer without proposedValue throws", async () => {
   }
 });
 
-test("reprove with proposedValue throws", async () => {
+test("reprove with discount or proposedValue throws", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);

@@ -17,6 +17,7 @@ import {
   isReceivableUniqueViolation,
 } from "../duplicateGuard.js";
 import {
+  appendStatusHistory,
   prepareReceivableMetaDataForWrite,
   valueReaisToDbCentsText,
 } from "../receivableHelpers.js";
@@ -25,6 +26,7 @@ import type { CompanyMetaData } from "../../../seller/domain/types.js";
 
 export type CreateAndSubmitReceivableInput = {
   profileId: string;
+  actorId?: string;
   payerCnpj: string;
   payerLegalName?: string;
   payerFinancialEmail?: string;
@@ -44,7 +46,8 @@ export async function executeCreateAndSubmitReceivable(
   });
 
   const company = parseJson<CompanyMetaData>(seller.companyMetaData);
-  assertSellerPayerCnpjDiffer(company.cnpj ?? "", input.payerCnpj);
+  const sellerCnpj = company.cnpj ?? "";
+  assertSellerPayerCnpjDiffer(sellerCnpj, input.payerCnpj);
 
   const meta = input.receivableMetaData ?? {};
   const mergedMeta = {
@@ -53,15 +56,18 @@ export async function executeCreateAndSubmitReceivable(
     payerLegalName: input.payerLegalName ?? meta.payerLegalName,
     payerFinancialEmail: input.payerFinancialEmail ?? meta.payerFinancialEmail,
   };
-  const { receivableMetaData, materializedKeys } = prepareReceivableMetaDataForWrite(mergedMeta);
-  const validated = assertReceivableMetaDataComplete(receivableMetaData);
+  const { receivableMetaData, materializedKeys } = prepareReceivableMetaDataForWrite(
+    mergedMeta,
+    sellerCnpj,
+  );
+  const validated = assertReceivableMetaDataComplete(receivableMetaData, sellerCnpj);
 
   const actorRole = input.actorRole ?? "seller";
-  assertReceivableTransition(null, RECEIVABLE_STATUS.CREATED, {
+  assertReceivableTransition(null, RECEIVABLE_STATUS.DRAFT, {
     kind: "user",
     role: actorRole,
   });
-  assertReceivableTransition(RECEIVABLE_STATUS.CREATED, RECEIVABLE_STATUS.UNDER_REVIEW, {
+  assertReceivableTransition(RECEIVABLE_STATUS.DRAFT, RECEIVABLE_STATUS.UNDER_REVIEW, {
     kind: "user",
     role: actorRole,
   });
@@ -79,6 +85,25 @@ export async function executeCreateAndSubmitReceivable(
 
   const id = createId();
   const now = new Date();
+  const nowIso = now.toISOString();
+  const actorId = input.actorId ?? input.profileId;
+
+  const historyDraft = appendStatusHistory(null, {
+    from: null,
+    to: RECEIVABLE_STATUS.DRAFT,
+    actorKind: "user",
+    actorId,
+    actorRole,
+    timestamp: nowIso,
+  });
+  const statusHistory = appendStatusHistory(historyDraft, {
+    from: RECEIVABLE_STATUS.DRAFT,
+    to: RECEIVABLE_STATUS.UNDER_REVIEW,
+    actorKind: "user",
+    actorId,
+    actorRole,
+    timestamp: nowIso,
+  });
 
   try {
     await deps.db.insert(receivables).values({
@@ -88,13 +113,13 @@ export async function executeCreateAndSubmitReceivable(
       status: RECEIVABLE_STATUS.UNDER_REVIEW,
       value: valueReaisToDbCentsText(input.value),
       receivableMetaData,
+      canonicalBusinessKey: materializedKeys.canonicalBusinessKey,
       normalizedBillNumber: materializedKeys.normalizedBillNumber,
       normalizedFiscalDocumentKey: materializedKeys.normalizedFiscalDocumentKey,
       proposedValue: null,
-      statusHistory: JSON.stringify({
-        [RECEIVABLE_STATUS.CREATED]: now.toISOString(),
-        [RECEIVABLE_STATUS.UNDER_REVIEW]: now.toISOString(),
-      }),
+      approvedDiscountBps: null,
+      netSellerValueCents: null,
+      statusHistory,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,

@@ -26,13 +26,17 @@ const receivableMetaDataSchema = z
     type: z.enum(["commercial", "service"]).optional(),
     billNumber: z.string().optional(),
     invoiceNumber: z.string().optional(),
+    invoiceSeries: z.string().optional(),
+    installmentNumber: z.string().optional(),
     issuedAt: z.string().optional(),
     dueDate: z.string().optional(),
     payerCnpj: z.string().optional(),
     payerLegalName: z.string().optional(),
     payerFinancialEmail: z.string().optional(),
-    fiscalDocumentType: z.enum(["nfe", "nfce", "nfse", "other"]).optional(),
+    fiscalDocumentType: z.enum(["nfe", "nfce", "nfse", "cte", "other"]).optional(),
     fiscalDocumentKey: z.string().optional(),
+    municipalityIbge: z.string().optional(),
+    verificationCode: z.string().optional(),
     proofType: z.enum(["delivery", "acceptance", "service_provision"]).optional(),
     payerAcceptanceStatus: z.enum(["accepted", "pending", "refused"]).optional(),
     desiredAnticipationValue: z.number().positive().multipleOf(0.01).optional(),
@@ -54,7 +58,8 @@ const updateBodySchema = z.object({
 });
 
 const riskDecisionBodySchema = z.object({
-  decision: z.enum(["offer", "reprove"]),
+  decision: z.enum(["approve", "offer", "reprove"]),
+  approvedDiscountBps: z.number().int().min(1).max(9999).optional(),
   proposedValue: z.number().positive().multipleOf(0.01).optional(),
 });
 
@@ -69,16 +74,21 @@ const RECEIVABLE_ERROR_HTTP: Partial<Record<ReceivableErrorCode, number>> = {
   [RECEIVABLE_ERROR_CODES.FORBIDDEN]: 403,
   [RECEIVABLE_ERROR_CODES.NOT_OWNER]: 403,
   [RECEIVABLE_ERROR_CODES.INCOMPLETE_METADATA]: 400,
+  [RECEIVABLE_ERROR_CODES.INVALID_FISCAL_DOCUMENT_KEY]: 400,
   [RECEIVABLE_ERROR_CODES.SELLER_PAYER_MUST_DIFFER]: 400,
   [RECEIVABLE_ERROR_CODES.PROPOSED_VALUE_REQUIRED]: 400,
   [RECEIVABLE_ERROR_CODES.PROPOSED_VALUE_FORBIDDEN]: 400,
+  [RECEIVABLE_ERROR_CODES.INVALID_DISCOUNT_BPS]: 400,
   [RECEIVABLE_ERROR_CODES.METADATA_LOCKED]: 409,
   [RECEIVABLE_ERROR_CODES.SOFT_DELETED]: 409,
   [RECEIVABLE_ERROR_CODES.DUPLICATE_BILL_NUMBER]: 409,
   [RECEIVABLE_ERROR_CODES.DUPLICATE_FISCAL_KEY]: 409,
 };
 
-function mapReceivableError(reply: { code: (status: number) => { send: (body: unknown) => unknown } }, error: ReceivableError) {
+function mapReceivableError(
+  reply: { code: (status: number) => { send: (body: unknown) => unknown } },
+  error: ReceivableError,
+) {
   const status = RECEIVABLE_ERROR_HTTP[error.code] ?? 400;
   return reply.code(status).send({ error: error.code });
 }
@@ -157,6 +167,7 @@ export async function registerReceivableRoutes(
       try {
         const { id } = await executeCreateReceivable(deps, {
           profileId: auth.profileId,
+          actorId: auth.sub,
           payerCnpj: request.body.payerCnpj,
           payerLegalName: request.body.payerLegalName,
           payerFinancialEmail: request.body.payerFinancialEmail,
@@ -190,6 +201,7 @@ export async function registerReceivableRoutes(
       try {
         const result = await executeCreateAndSubmitReceivable(deps, {
           profileId: auth.profileId,
+          actorId: auth.sub,
           payerCnpj: request.body.payerCnpj,
           payerLegalName: request.body.payerLegalName,
           payerFinancialEmail: request.body.payerFinancialEmail,
@@ -213,7 +225,7 @@ export async function registerReceivableRoutes(
     {
       schema: {
         tags: ["Receivables"],
-        summary: "Update receivable draft (seller, status=created only)",
+        summary: "Update receivable draft (seller, status=draft only)",
         params: idParamsSchema,
         body: updateBodySchema,
         security: [{ bearerAuth: [] }],
@@ -252,6 +264,7 @@ export async function registerReceivableRoutes(
         await executeSubmitReceivable(deps, {
           receivableId: request.params.id,
           profileId: request.auth.profileId,
+          actorId: request.auth.sub,
           actorRole: request.auth.role,
         });
         return { ok: true };
@@ -268,10 +281,11 @@ export async function registerReceivableRoutes(
   api.post(
     "/v1/receivables/:id/risk-decision",
     {
-      preHandler: requireRoles("risk_analyst", "risk_analyst_agent"),
+      // Human-in-the-loop: AI agent (`risk_analyst_agent`) is barred from approving or reproving receivables
+      preHandler: requireRoles("risk_analyst", "admin"),
       schema: {
         tags: ["Receivables"],
-        summary: "Risk analyst decision on receivable",
+        summary: "Human risk analyst decision on receivable",
         params: idParamsSchema,
         body: riskDecisionBodySchema,
         security: [{ bearerAuth: [] }],
@@ -281,8 +295,10 @@ export async function registerReceivableRoutes(
       try {
         await executeRiskDecision(deps, {
           receivableId: request.params.id,
+          actorId: request.auth!.sub,
           actorRole: request.auth!.role,
           decision: request.body.decision,
+          approvedDiscountBps: request.body.approvedDiscountBps,
           proposedValue: request.body.proposedValue,
         });
         return { ok: true };
@@ -301,7 +317,7 @@ export async function registerReceivableRoutes(
     {
       schema: {
         tags: ["Receivables"],
-        summary: "Seller accepts or rejects analyst offer (accept → confirmed)",
+        summary: "Seller accepts or rejects analyst proposal (accept -> confirmed, reject -> seller_rejected)",
         params: idParamsSchema,
         body: sellerDecisionBodySchema,
         security: [{ bearerAuth: [] }],
@@ -313,6 +329,7 @@ export async function registerReceivableRoutes(
         await executeSellerDecision(deps, {
           receivableId: request.params.id,
           profileId: request.auth.profileId,
+          actorId: request.auth.sub,
           actorRole: request.auth.role,
           decision: request.body.decision,
         });

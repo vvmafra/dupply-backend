@@ -4,7 +4,7 @@ import test from "node:test";
 import { eq } from "drizzle-orm";
 
 import { executeCreateReceivable } from "../../../../src/modules/receivable/application/commands/createReceivableCommand.js";
-import { receivables } from "../../../../src/infra/database/schema.runtime.js";
+import { receivables, sellers } from "../../../../src/infra/database/schema.runtime.js";
 import { RECEIVABLE_ERROR_CODES, ReceivableError } from "../../../../src/modules/receivable/domain/errors.js";
 import { RECEIVABLE_STATUS } from "../../../../src/modules/receivable/domain/transitions.js";
 import { SellerError, SELLER_ERROR_CODES } from "../../../../src/modules/seller/domain/errors.js";
@@ -15,7 +15,6 @@ import {
   setupActiveSeller,
 } from "../../../helpers/receivableTestHelpers.js";
 import { insertAccount } from "../../../helpers/sellerTestHelpers.js";
-import { sellers } from "../../../../src/infra/database/schema.runtime.js";
 
 test("active seller creates draft with sellerId and payerId", async () => {
   const { deps, handle } = await createTestContext();
@@ -29,7 +28,7 @@ test("active seller creates draft with sellerId and payerId", async () => {
       value: 500,
     });
     const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
-    assert.equal(row?.status, RECEIVABLE_STATUS.CREATED);
+    assert.equal(row?.status, RECEIVABLE_STATUS.DRAFT);
     assert.ok(row?.sellerId);
     assert.ok(row?.payerId);
   } finally {

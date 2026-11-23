@@ -17,7 +17,7 @@ import {
   setupActiveSeller,
 } from "../../../helpers/receivableTestHelpers.js";
 
-async function offerDraft(deps: Awaited<ReturnType<typeof createTestContext>>["deps"], sellerId: string) {
+async function proposalReadyDraft(deps: Awaited<ReturnType<typeof createTestContext>>["deps"], sellerId: string) {
   const id = await createDraftReceivable(deps, sellerId);
   await executeUpdateReceivableDraft(deps, {
     receivableId: id,
@@ -32,17 +32,17 @@ async function offerDraft(deps: Awaited<ReturnType<typeof createTestContext>>["d
   await executeRiskDecision(deps, {
     receivableId: id,
     actorRole: "risk_analyst",
-    decision: "offer",
-    proposedValue: 450,
+    decision: "approve",
+    approvedDiscountBps: 300,
   });
   return id;
 }
 
-test("seller reject transitions offer → rejected", async () => {
+test("seller reject transitions proposal_ready -> seller_rejected", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);
-    const id = await offerDraft(deps, sellerId);
+    const id = await proposalReadyDraft(deps, sellerId);
     await executeSellerDecision(deps, {
       receivableId: id,
       profileId: sellerId,
@@ -50,17 +50,17 @@ test("seller reject transitions offer → rejected", async () => {
       decision: "reject",
     });
     const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
-    assert.equal(row?.status, RECEIVABLE_STATUS.REJECTED);
+    assert.equal(row?.status, RECEIVABLE_STATUS.SELLER_REJECTED);
   } finally {
     await handle.close();
   }
 });
 
-test("seller accept transitions offer → confirmed", async () => {
+test("seller accept transitions proposal_ready -> confirmed", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);
-    const id = await offerDraft(deps, sellerId);
+    const id = await proposalReadyDraft(deps, sellerId);
     await executeSellerDecision(deps, {
       receivableId: id,
       profileId: sellerId,
@@ -78,7 +78,7 @@ test("notification failure does not fail seller accept", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);
-    const id = await offerDraft(deps, sellerId);
+    const id = await proposalReadyDraft(deps, sellerId);
     let warnCalled = false;
     await executeSellerDecision(
       {
@@ -112,7 +112,7 @@ test("seller decision on non-owner receivable throws NOT_OWNER", async () => {
   try {
     const { sellerId } = await setupActiveSeller(deps);
     const other = await setupActiveSeller(deps);
-    const id = await offerDraft(deps, sellerId);
+    const id = await proposalReadyDraft(deps, sellerId);
     await assert.rejects(
       () =>
         executeSellerDecision(deps, {

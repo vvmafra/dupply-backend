@@ -21,7 +21,7 @@ export function assertCanUpdateReceivableDraft(receivable: {
   if (receivable.deletedAt !== null) {
     throw new ReceivableError(RECEIVABLE_ERROR_CODES.SOFT_DELETED);
   }
-  if (receivable.status !== RECEIVABLE_STATUS.CREATED) {
+  if (receivable.status !== RECEIVABLE_STATUS.DRAFT) {
     throw new ReceivableError(RECEIVABLE_ERROR_CODES.METADATA_LOCKED);
   }
 }
@@ -40,15 +40,14 @@ export function assertCanViewReceivable(
   ) {
     return true;
   }
-  // Investors are allowed to view receivables that are open for funding or in later lifecycle stages
+  // Investors are allowed to view receivables that are in offering or in later lifecycle stages
   if (actor.role === "investor") {
     return [
-      RECEIVABLE_STATUS.FUNDING,
+      RECEIVABLE_STATUS.IN_OFFERING,
       RECEIVABLE_STATUS.FUNDED,
-      RECEIVABLE_STATUS.PROCESSING,
-      RECEIVABLE_STATUS.COMPLETED,
-      RECEIVABLE_STATUS.PAYER_SETTLED,
+      RECEIVABLE_STATUS.SETTLED,
       RECEIVABLE_STATUS.OVERDUE,
+      RECEIVABLE_STATUS.SETTLED_BY_COOBLIGATION,
     ].includes(receivable.status as any);
   }
   return false;

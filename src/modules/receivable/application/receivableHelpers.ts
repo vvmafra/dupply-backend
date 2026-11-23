@@ -9,7 +9,7 @@ import {
 } from "../domain/businessKey.js";
 import { parseReceivableMetaData } from "../domain/metadata.js";
 import { RECEIVABLE_ERROR_CODES, ReceivableError } from "../domain/errors.js";
-import type { ReceivableMetaData, ReceivableRow } from "../domain/types.js";
+import type { ReceivableMetaData, ReceivableRow, ReceivableStatusEvent } from "../domain/types.js";
 import { toCents, toReais } from "../../../shared/money.js";
 
 export type ReceivableDbRow = typeof receivables.$inferSelect;
@@ -19,28 +19,109 @@ export function valueReaisToDbCentsText(reais?: number): string {
   return String(toCents(reais));
 }
 
-export function appendStatusHistory(
-  currentHistoryJson: string | null,
-  newStatus: string
-): string {
-  let history: Record<string, string> = {};
-  if (currentHistoryJson) {
-    try {
-      history = JSON.parse(currentHistoryJson);
-    } catch {
-      // ignore
-    }
-  }
-  if (!history[newStatus]) {
-    history[newStatus] = new Date().toISOString();
-  }
-  return JSON.stringify(history);
+export function valueDbCentsTextToCents(centsText: string): number {
+  const cents = Number.parseInt(centsText, 10);
+  return Number.isNaN(cents) ? 0 : cents;
 }
 
 export function valueDbCentsTextToReais(centsText: string): number {
-  const cents = Number.parseInt(centsText, 10);
-  if (Number.isNaN(cents)) return 0;
-  return toReais(cents);
+  return toReais(valueDbCentsTextToCents(centsText));
+}
+
+/**
+ * Deterministic discount math in basis points (100 bps = 1.00%):
+ * discountCents = Math.round((faceValueCents * discountBps) / 10000)
+ * netSellerValueCents = faceValueCents - discountCents
+ */
+export function calculateDiscountFromBps(
+  faceValueCents: number,
+  discountBps: number,
+): { discountCents: number; netSellerValueCents: number } {
+  const discountCents = Math.round((faceValueCents * discountBps) / 10000);
+  const netSellerValueCents = Math.max(0, faceValueCents - discountCents);
+  return { discountCents, netSellerValueCents };
+}
+
+/**
+ * Derives discount bps from faceValueCents and netSellerValueCents when legacy proposedValue is sent.
+ */
+export function deriveDiscountBpsFromNetValue(
+  faceValueCents: number,
+  netSellerValueCents: number,
+): number {
+  if (faceValueCents <= 0 || netSellerValueCents >= faceValueCents) return 0;
+  return Math.max(1, Math.round(((faceValueCents - netSellerValueCents) / faceValueCents) * 10000));
+}
+
+export function parseStatusHistory(raw: string | null): ReceivableStatusEvent[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed as ReceivableStatusEvent[];
+    }
+    if (parsed && typeof parsed === "object") {
+      // Convert legacy { [status]: timestamp } object to chronological event array
+      const entries = Object.entries(parsed as Record<string, string>);
+      return entries.map(([status, timestamp], idx) => ({
+        from: idx === 0 ? null : entries[idx - 1]![0],
+        to: status,
+        actorKind: "system",
+        actorId: null,
+        actorRole: null,
+        timestamp: String(timestamp),
+      }));
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return [];
+}
+
+export type AppendStatusEventInput = {
+  from: string | null;
+  to: string;
+  actorKind?: "user" | "system";
+  actorId?: string | null;
+  actorRole?: string | null;
+  timestamp?: string;
+  metadata?: Record<string, unknown>;
+};
+
+/**
+ * Appends an immutable transition event to the chronological status history array.
+ */
+export function appendStatusHistory(
+  currentHistoryJson: string | null,
+  eventOrStatus: AppendStatusEventInput | string,
+): string {
+  const history = parseStatusHistory(currentHistoryJson);
+  const nowIso = new Date().toISOString();
+
+  if (typeof eventOrStatus === "string") {
+    const lastTo = history.length > 0 ? history[history.length - 1]!.to : null;
+    history.push({
+      from: lastTo,
+      to: eventOrStatus,
+      actorKind: "system",
+      actorId: null,
+      actorRole: null,
+      timestamp: nowIso,
+    });
+  } else {
+    const entry: ReceivableStatusEvent = {
+      from: eventOrStatus.from,
+      to: eventOrStatus.to,
+      actorKind: eventOrStatus.actorKind ?? "user",
+      actorId: eventOrStatus.actorId ?? null,
+      actorRole: eventOrStatus.actorRole ?? null,
+      timestamp: eventOrStatus.timestamp ?? nowIso,
+      ...(eventOrStatus.metadata ? { metadata: eventOrStatus.metadata } : {}),
+    };
+    history.push(entry);
+  }
+
+  return JSON.stringify(history);
 }
 
 export function metaApiToStored(meta: Partial<ReceivableMetaData>): Partial<ReceivableMetaData> {
@@ -65,11 +146,12 @@ export function stringifyReceivableMetaData(meta: Partial<ReceivableMetaData>): 
 
 export function prepareReceivableMetaDataForWrite(
   meta: Partial<ReceivableMetaData>,
+  sellerCnpj?: string | null,
 ): { receivableMetaData: string; materializedKeys: MaterializedBusinessKeys } {
   const normalized = normalizeReceivableMetaDataForStorage(metaApiToStored(meta));
   return {
     receivableMetaData: JSON.stringify(normalized),
-    materializedKeys: deriveMaterializedBusinessKeys(normalized),
+    materializedKeys: deriveMaterializedBusinessKeys(normalized, sellerCnpj),
   };
 }
 
@@ -81,18 +163,31 @@ export function mapReceivableMetaDataForApi(raw: string | null): string | null {
 }
 
 export function mapReceivableRow(row: ReceivableDbRow): ReceivableRow {
+  const netSellerValue =
+    row.netSellerValueCents != null
+      ? toReais(row.netSellerValueCents)
+      : row.proposedValue == null
+        ? null
+        : valueDbCentsTextToReais(row.proposedValue);
+
   return {
     id: row.id,
     status: row.status,
     sellerId: row.sellerId,
     payerId: row.payerId,
     receivableMetaData: mapReceivableMetaDataForApi(row.receivableMetaData),
+    canonicalBusinessKey: row.canonicalBusinessKey ?? null,
     aiReport: row.aiReport,
     aiReportPdfUrl: row.aiReportPdfUrl,
+    aiRiskScore: row.aiRiskScore ?? null,
     value: valueDbCentsTextToReais(row.value),
     proposedValue:
-      row.proposedValue == null ? null : valueDbCentsTextToReais(row.proposedValue),
-    statusHistory: row.statusHistory ? JSON.parse(row.statusHistory) : null,
+      row.proposedValue == null ? netSellerValue : valueDbCentsTextToReais(row.proposedValue),
+    approvedDiscountBps: row.approvedDiscountBps ?? null,
+    netSellerValue,
+    reviewedByAnalystId: row.reviewedByAnalystId ?? null,
+    reviewedAt: row.reviewedAt ?? null,
+    statusHistory: parseStatusHistory(row.statusHistory),
     targetFunding: toReais(row.targetFundingCents),
     funded: toReais(row.fundedCents),
     yieldRateAnnual: row.yieldRateAnnual,

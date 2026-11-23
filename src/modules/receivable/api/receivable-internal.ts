@@ -9,17 +9,21 @@ import { RECEIVABLE_STATUS, ReceivableTransitionError } from "../domain/transiti
 import { RECEIVABLE_ERROR_CODES, ReceivableError } from "../domain/errors.js";
 
 const advanceBodySchema = z.object({
-  targetStatus: z.enum([RECEIVABLE_STATUS.PROCESSING, RECEIVABLE_STATUS.COMPLETED]),
+  targetStatus: z.enum([
+    RECEIVABLE_STATUS.IN_OFFERING,
+    RECEIVABLE_STATUS.CONFIRMED,
+    RECEIVABLE_STATUS.FUNDED,
+  ]),
 });
 
 const payerSettlementBodySchema = z.object({
-  outcome: z.enum(["settled", "overdue"]),
+  outcome: z.enum(["settled", "overdue", "settled_by_coobligation"]),
 });
 
 const idParamsSchema = z.object({ id: z.string().min(1) });
 
 /**
- * Settlement advances — **Dupply API key only** (workers / BFF).
+ * Settlement and offering advances — **Dupply API key only** (workers / BFF / Offer module).
  */
 export async function registerReceivableInternalRoutes(
   app: FastifyInstance,
@@ -32,7 +36,7 @@ export async function registerReceivableInternalRoutes(
     {
       schema: {
         tags: ["Internal"],
-        summary: "Advance receivable settlement (worker)",
+        summary: "Advance receivable offering/funding stage (worker)",
         hide: true,
         params: idParamsSchema,
         body: advanceBodySchema,
@@ -63,7 +67,7 @@ export async function registerReceivableInternalRoutes(
     {
       schema: {
         tags: ["Internal"],
-        summary: "Mark payer settlement outcome (worker)",
+        summary: "Mark payer or co-obligation settlement outcome (worker)",
         hide: true,
         params: idParamsSchema,
         body: payerSettlementBodySchema,

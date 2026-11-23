@@ -19,12 +19,14 @@ import {
   isReceivableUniqueViolation,
 } from "../duplicateGuard.js";
 import {
+  appendStatusHistory,
   prepareReceivableMetaDataForWrite,
   valueReaisToDbCentsText,
 } from "../receivableHelpers.js";
 
 export type CreateReceivableInput = {
   profileId: string;
+  actorId?: string;
   payerCnpj: string;
   payerLegalName?: string;
   payerFinancialEmail?: string;
@@ -43,7 +45,8 @@ export async function executeCreateReceivable(
   });
 
   const company = parseJson<CompanyMetaData>(seller.companyMetaData);
-  assertSellerPayerCnpjDiffer(company.cnpj ?? "", input.payerCnpj);
+  const sellerCnpj = company.cnpj ?? "";
+  assertSellerPayerCnpjDiffer(sellerCnpj, input.payerCnpj);
 
   const meta = input.receivableMetaData ?? {};
   const payerLegalName = input.payerLegalName ?? meta.payerLegalName ?? "";
@@ -55,18 +58,24 @@ export async function executeCreateReceivable(
     email: payerFinancialEmail,
   });
 
-  assertReceivableTransition(null, RECEIVABLE_STATUS.CREATED, {
+  assertReceivableTransition(null, RECEIVABLE_STATUS.DRAFT, {
     kind: "user",
     role: "seller",
   });
 
   const { receivableMetaData, materializedKeys } =
     input.receivableMetaData !== undefined
-      ? prepareReceivableMetaDataForWrite({
-          ...meta,
-          payerCnpj: input.payerCnpj.replace(/\D/g, ""),
-        })
-      : { receivableMetaData: null, materializedKeys: deriveMaterializedBusinessKeys(null) };
+      ? prepareReceivableMetaDataForWrite(
+          {
+            ...meta,
+            payerCnpj: input.payerCnpj.replace(/\D/g, ""),
+          },
+          sellerCnpj,
+        )
+      : {
+          receivableMetaData: null,
+          materializedKeys: deriveMaterializedBusinessKeys(null, sellerCnpj),
+        };
 
   await assertNoActiveReceivableDuplicate(deps, {
     sellerId: seller.id,
@@ -75,19 +84,30 @@ export async function executeCreateReceivable(
 
   const id = createId();
   const now = new Date();
+  const statusHistory = appendStatusHistory(null, {
+    from: null,
+    to: RECEIVABLE_STATUS.DRAFT,
+    actorKind: "user",
+    actorId: input.actorId ?? input.profileId,
+    actorRole: "seller",
+    timestamp: now.toISOString(),
+  });
 
   try {
     await deps.db.insert(receivables).values({
       id,
       sellerId: seller.id,
       payerId,
-      status: RECEIVABLE_STATUS.CREATED,
+      status: RECEIVABLE_STATUS.DRAFT,
       value: valueReaisToDbCentsText(input.value),
       receivableMetaData,
+      canonicalBusinessKey: materializedKeys.canonicalBusinessKey,
       normalizedBillNumber: materializedKeys.normalizedBillNumber,
       normalizedFiscalDocumentKey: materializedKeys.normalizedFiscalDocumentKey,
       proposedValue: null,
-      statusHistory: JSON.stringify({ [RECEIVABLE_STATUS.CREATED]: now.toISOString() }),
+      approvedDiscountBps: null,
+      netSellerValueCents: null,
+      statusHistory,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,

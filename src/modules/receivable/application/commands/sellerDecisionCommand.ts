@@ -13,6 +13,7 @@ import { loadReceivableOrThrow, appendStatusHistory } from "../receivableHelpers
 export type SellerDecisionInput = {
   receivableId: string;
   profileId: string;
+  actorId?: string;
   actorRole: string;
   decision: "accept" | "reject";
 };
@@ -26,16 +27,26 @@ export async function executeSellerDecision(
 
   const from = row.status as ReceivableStatus;
   const to =
-    input.decision === "accept" ? RECEIVABLE_STATUS.CONFIRMED : RECEIVABLE_STATUS.REJECTED;
+    input.decision === "accept"
+      ? RECEIVABLE_STATUS.CONFIRMED
+      : RECEIVABLE_STATUS.SELLER_REJECTED;
 
   assertReceivableTransition(from, to, { kind: "user", role: input.actorRole });
 
+  const now = new Date();
   await deps.db
     .update(receivables)
     .set({
       status: to,
-      statusHistory: appendStatusHistory(row.statusHistory, to),
-      updatedAt: new Date(),
+      statusHistory: appendStatusHistory(row.statusHistory, {
+        from,
+        to,
+        actorKind: "user",
+        actorId: input.actorId ?? input.profileId,
+        actorRole: input.actorRole,
+        timestamp: now.toISOString(),
+      }),
+      updatedAt: now,
     })
     .where(eq(receivables.id, input.receivableId));
 

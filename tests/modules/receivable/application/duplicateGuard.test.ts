@@ -35,6 +35,7 @@ async function insertReceivable(
     status: string;
     normalizedBillNumber?: string | null;
     normalizedFiscalDocumentKey?: string | null;
+    canonicalBusinessKey?: string | null;
     deletedAt?: Date | null;
   },
 ): Promise<string> {
@@ -47,6 +48,7 @@ async function insertReceivable(
     status: input.status,
     value: "50000",
     receivableMetaData: JSON.stringify(completeReceivableMetaData),
+    canonicalBusinessKey: input.canonicalBusinessKey ?? null,
     normalizedBillNumber: input.normalizedBillNumber ?? null,
     normalizedFiscalDocumentKey: input.normalizedFiscalDocumentKey ?? null,
     proposedValue: null,
@@ -57,13 +59,17 @@ async function insertReceivable(
   return id;
 }
 
-test("assertNoActiveReceivableDuplicate no-op when both keys null", async () => {
+test("assertNoActiveReceivableDuplicate no-op when all keys null", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);
     await assertNoActiveReceivableDuplicate(deps, {
       sellerId,
-      keys: { normalizedBillNumber: null, normalizedFiscalDocumentKey: null },
+      keys: {
+        normalizedBillNumber: null,
+        normalizedFiscalDocumentKey: null,
+        canonicalBusinessKey: null,
+      },
     });
   } finally {
     await handle.close();
@@ -99,7 +105,40 @@ test("assertNoActiveReceivableDuplicate throws duplicate_bill_number on active c
   }
 });
 
-test("assertNoActiveReceivableDuplicate allows resubmission after reproved", async () => {
+test("assertNoActiveReceivableDuplicate permanently blocks resubmission when receivable is settled or settled_by_coobligation", async () => {
+  const { deps, handle } = await createTestContext();
+  try {
+    const { sellerId } = await setupActiveSeller(deps);
+    const payerId = await ensurePayer(deps);
+    await insertReceivable(deps, {
+      sellerId,
+      payerId,
+      status: RECEIVABLE_STATUS.SETTLED,
+      canonicalBusinessKey: "NFSE_MUN:12345678000195:3550308:1420:A9F2X1:001",
+    });
+
+    await assert.rejects(
+      () =>
+        assertNoActiveReceivableDuplicate(deps, {
+          sellerId,
+          keys: {
+            normalizedBillNumber: null,
+            normalizedFiscalDocumentKey: null,
+            canonicalBusinessKey: "NFSE_MUN:12345678000195:3550308:1420:A9F2X1:001",
+          },
+        }),
+      (e: unknown) => {
+        assert.ok(e instanceof ReceivableError);
+        assert.equal(e.code, RECEIVABLE_ERROR_CODES.DUPLICATE_FISCAL_KEY);
+        return true;
+      },
+    );
+  } finally {
+    await handle.close();
+  }
+});
+
+test("assertNoActiveReceivableDuplicate allows resubmission after reproved or seller_rejected", async () => {
   const { deps, handle } = await createTestContext();
   try {
     const { sellerId } = await setupActiveSeller(deps);
@@ -108,6 +147,12 @@ test("assertNoActiveReceivableDuplicate allows resubmission after reproved", asy
       sellerId,
       payerId,
       status: RECEIVABLE_STATUS.REPROVED,
+      normalizedBillNumber: "BILL-001",
+    });
+    await insertReceivable(deps, {
+      sellerId,
+      payerId,
+      status: RECEIVABLE_STATUS.SELLER_REJECTED,
       normalizedBillNumber: "BILL-001",
     });
 
@@ -128,7 +173,7 @@ test("assertNoActiveReceivableDuplicate excludes self on update", async () => {
     const id = await insertReceivable(deps, {
       sellerId,
       payerId,
-      status: RECEIVABLE_STATUS.CREATED,
+      status: RECEIVABLE_STATUS.DRAFT,
       normalizedBillNumber: "BILL-001",
     });
 
@@ -152,7 +197,7 @@ test("assertNoActiveReceivableDuplicate ignores different seller", async () => {
     await insertReceivable(deps, {
       sellerId: sellerA,
       payerId,
-      status: RECEIVABLE_STATUS.CREATED,
+      status: RECEIVABLE_STATUS.DRAFT,
       normalizedBillNumber: "BILL-001",
     });
 
@@ -173,7 +218,7 @@ test("assertNoActiveReceivableDuplicate ignores soft-deleted collision", async (
     await insertReceivable(deps, {
       sellerId,
       payerId,
-      status: RECEIVABLE_STATUS.CREATED,
+      status: RECEIVABLE_STATUS.DRAFT,
       normalizedBillNumber: "BILL-001",
       deletedAt: new Date(),
     });
@@ -187,22 +232,22 @@ test("assertNoActiveReceivableDuplicate ignores soft-deleted collision", async (
   }
 });
 
-test("isReceivableUniqueViolation maps bill index name", () => {
+test("isReceivableUniqueViolation maps bill and fiscal index names", () => {
   assert.equal(
     isReceivableUniqueViolation(new Error("UNIQUE constraint failed: receivables_seller_bill_active_unique")),
     "bill",
   );
-});
-
-test("isReceivableUniqueViolation maps fiscal index name", () => {
   assert.equal(
     isReceivableUniqueViolation(
       new Error("UNIQUE constraint failed: receivables_seller_fiscal_key_active_unique"),
     ),
     "fiscal",
   );
-});
-
-test("isReceivableUniqueViolation returns null for unrelated errors", () => {
+  assert.equal(
+    isReceivableUniqueViolation(
+      new Error("UNIQUE constraint failed: receivables_canonical_business_key_active_unique"),
+    ),
+    "fiscal",
+  );
   assert.equal(isReceivableUniqueViolation(new Error("something else")), null);
 });

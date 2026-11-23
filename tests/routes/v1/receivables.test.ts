@@ -127,7 +127,7 @@ test("POST /v1/receivables with seller token returns 201 draft", async () => {
     assert.equal(res.statusCode, 201);
     const { id } = res.json() as { id: string };
     const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
-    assert.equal(row?.status, "created");
+    assert.equal(row?.status, "draft");
     assert.equal(row?.sellerId, sellerId);
   } finally {
     await app.close();
@@ -208,6 +208,7 @@ test("POST /v1/receivables/submit with complete metadata returns 201 under_revie
     const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, body.id));
     assert.equal(row?.status, "under_review");
     assert.equal(row?.sellerId, sellerId);
+    assert.ok(row?.canonicalBusinessKey?.startsWith("NFE:"));
   } finally {
     await app.close();
     await handle.close();
@@ -315,7 +316,7 @@ test("GET /v1/receivables as seller returns only own receivables", async () => {
   }
 });
 
-test("POST seller-decision accept transitions offer to confirmed", async () => {
+test("POST risk-decision blocks risk_analyst_agent (403) and allows human risk_analyst -> proposal_ready -> seller accept -> confirmed", async () => {
   const { app, deps, handle, config } = await createTestApp();
   try {
     const { email, sellerId } = await setupActiveSeller(deps);
@@ -336,6 +337,17 @@ test("POST seller-decision accept transitions offer to confirmed", async () => {
     assert.equal(submitRes.statusCode, 201);
     const { id } = submitRes.json() as { id: string };
 
+    // AI agent token must be rejected with 403 Forbidden
+    const aiToken = await signToken(config, randomUUID(), "risk_analyst_agent");
+    const aiRes = await app.inject({
+      method: "POST",
+      url: `/v1/receivables/${id}/risk-decision`,
+      headers: { authorization: `Bearer ${aiToken}` },
+      payload: { decision: "approve", approvedDiscountBps: 300 },
+    });
+    assert.equal(aiRes.statusCode, 403);
+
+    // Human risk analyst approves with 300 bps (3% of 500 = 485)
     const { id: analystId } = await insertAccount(deps, { role: "risk_analyst" });
     const analystToken = await signToken(config, analystId, "risk_analyst");
 
@@ -343,9 +355,15 @@ test("POST seller-decision accept transitions offer to confirmed", async () => {
       method: "POST",
       url: `/v1/receivables/${id}/risk-decision`,
       headers: { authorization: `Bearer ${analystToken}` },
-      payload: { decision: "offer", proposedValue: 450 },
+      payload: { decision: "approve", approvedDiscountBps: 300 },
     });
     assert.equal(riskRes.statusCode, 200);
+
+    const [afterRisk] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
+    assert.equal(afterRisk?.status, "proposal_ready");
+    assert.equal(afterRisk?.approvedDiscountBps, 300);
+    assert.equal(afterRisk?.netSellerValueCents, 48500);
+    assert.equal(afterRisk?.reviewedByAnalystId, analystId);
 
     const acceptRes = await app.inject({
       method: "POST",
@@ -362,12 +380,20 @@ test("POST seller-decision accept transitions offer to confirmed", async () => {
       headers: { authorization: `Bearer ${sellerToken}` },
     });
     assert.equal(getRes.statusCode, 200);
-    const body = getRes.json() as { receivable: { status: string; sellerId: string } };
+    const body = getRes.json() as {
+      receivable: {
+        status: string;
+        sellerId: string;
+        approvedDiscountBps: number;
+        netSellerValue: number;
+        statusHistory: Array<{ to: string; actorId: string | null }>;
+      };
+    };
     assert.equal(body.receivable.status, "confirmed");
     assert.equal(body.receivable.sellerId, sellerId);
-
-    const [row] = await deps.db.select().from(receivables).where(eq(receivables.id, id));
-    assert.equal(row?.status, "confirmed");
+    assert.equal(body.receivable.approvedDiscountBps, 300);
+    assert.equal(body.receivable.netSellerValue, 485);
+    assert.equal(body.receivable.statusHistory.length, 4);
   } finally {
     await app.close();
     await handle.close();
@@ -383,7 +409,7 @@ test("POST /v1/receivables/:id/risk-decision with seller token returns 403", asy
       method: "POST",
       url: `/v1/receivables/${randomUUID()}/risk-decision`,
       headers: { authorization: `Bearer ${token}` },
-      payload: { decision: "offer", proposedValue: 900 },
+      payload: { decision: "approve", approvedDiscountBps: 300 },
     });
     assert.equal(res.statusCode, 403);
     assert.deepEqual(res.json(), { error: "forbidden" });
