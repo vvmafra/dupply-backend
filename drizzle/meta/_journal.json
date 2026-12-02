@@ -15,6 +15,13 @@
       "when": 1795448519161,
       "tag": "0001_plain_thanos",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796230453060,
+      "tag": "0002_bitter_screwball",
+      "breakpoints": true
     }
   ]
 }

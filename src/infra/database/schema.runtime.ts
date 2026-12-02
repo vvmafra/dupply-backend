@@ -26,3 +26,6 @@ export const investors = mod.investors;
 export const investorDeposits = mod.investorDeposits;
 export const investorWithdrawals = mod.investorWithdrawals;
 export const investorInvestments = mod.investorInvestments;
+export const offers = mod.offers;
+export const OFFER_STATUSES = mod.OFFER_STATUSES;
+export const OFFER_RISK_LEVELS = mod.OFFER_RISK_LEVELS;

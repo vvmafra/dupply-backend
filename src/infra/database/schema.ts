@@ -341,3 +341,80 @@ export const investorInvestments = sqliteTable(
     index("investor_investments_receivable_id_idx").on(t.receivableId),
   ],
 );
+
+export const OFFER_STATUSES = [
+  "created",
+  "pending_onchain",
+  "open",
+  "closing_with_fidc",
+  "funded",
+  "failed",
+  "settled",
+] as const;
+
+export const OFFER_RISK_LEVELS = ["low", "medium", "high"] as const;
+
+export const offers = sqliteTable(
+  "offers",
+  {
+    id: text("id").primaryKey(),
+    receivableId: text("receivable_id")
+      .notNull()
+      .references(() => receivables.id),
+    attemptNumber: integer("attempt_number").notNull().default(1),
+    createdByAccountId: text("created_by_account_id").references(() => accounts.id),
+    tradeBillChainRecordId: text("trade_bill_chain_record_id").references(
+      () => tradeBillChainRecords.id,
+    ),
+    onchainTradeBillId: text("onchain_trade_bill_id"),
+    onchainTxHash: text("onchain_tx_hash"),
+    faceValueCents: integer("face_value_cents").notNull(),
+    targetFundingCents: integer("target_funding_cents").notNull(),
+    minRetailFundingCents: integer("min_retail_funding_cents").notNull().default(0),
+    quotaPriceCents: integer("quota_price_cents").notNull(),
+    totalQuotas: integer("total_quotas").notNull(),
+    fundedCents: integer("funded_cents").notNull().default(0),
+    fidcBackfillCents: integer("fidc_backfill_cents").notNull().default(0),
+    totalDiscountBps: integer("total_discount_bps").notNull(),
+    investorReturnBps: integer("investor_return_bps").notNull(),
+    fidcReturnBps: integer("fidc_return_bps").notNull(),
+    platformSpreadBps: integer("platform_spread_bps").notNull(),
+    riskScoreSnapshot: integer("risk_score_snapshot"),
+    riskLevel: text("risk_level").notNull().default("medium"),
+    fundingStartsAt: integer("funding_starts_at", { mode: "timestamp" }),
+    fundingDeadlineAt: integer("funding_deadline_at", { mode: "timestamp" }).notNull(),
+    closedAt: integer("closed_at", { mode: "timestamp" }),
+    status: text("status").notNull().default("created"),
+    statusHistory: text("status_history"),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull().defaultNow(),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().defaultNow(),
+    deletedAt: integer("deleted_at", { mode: "timestamp" }),
+  },
+  (t) => [
+    check(
+      "offers_status_check",
+      sql`${t.status} IN ('created','pending_onchain','open','closing_with_fidc','funded','failed','settled')`,
+    ),
+    check("offers_risk_level_check", sql`${t.riskLevel} IN ('low','medium','high')`),
+    check("offers_attempt_positive_check", sql`${t.attemptNumber} >= 1`),
+    check(
+      "offers_bps_non_negative_check",
+      sql`${t.totalDiscountBps} > 0 AND ${t.investorReturnBps} >= 0 AND ${t.investorReturnBps} <= ${t.totalDiscountBps} AND ${t.fidcReturnBps} >= 0 AND ${t.fidcReturnBps} <= ${t.totalDiscountBps}`,
+    ),
+    index("offers_receivable_id_idx").on(t.receivableId),
+    index("offers_status_idx").on(t.status),
+    index("offers_funding_deadline_idx").on(t.fundingDeadlineAt),
+    uniqueIndex("offers_onchain_trade_bill_id_unique")
+      .on(t.onchainTradeBillId)
+      .where(sql`${t.onchainTradeBillId} IS NOT NULL`),
+    uniqueIndex("offers_receivable_attempt_unique")
+      .on(t.receivableId, t.attemptNumber)
+      .where(sql`${t.deletedAt} IS NULL`),
+    uniqueIndex("offers_one_active_per_receivable_unique")
+      .on(t.receivableId)
+      .where(
+        sql`${t.deletedAt} IS NULL
+          AND ${t.status} IN ('created','pending_onchain','open','closing_with_fidc')`,
+      ),
+  ],
+);
