@@ -13,6 +13,8 @@ import { registerWalletModule } from "../modules/wallet/api/registerWalletModule
 import { registerPayerModule } from "../modules/payer/api/registerPayerModule.js";
 import { registerReceivableModule } from "../modules/receivable/api/registerReceivableModule.js";
 import { registerReceivableInternalModule } from "../modules/receivable/api/registerReceivableInternalModule.js";
+import { registerOfferModule } from "../modules/offer/api/registerOfferModule.js";
+import { registerOfferInternalModule } from "../modules/offer/api/registerOfferInternalModule.js";
 import { registerRegistryModule } from "../modules/registry/api/registerRegistryModule.js";
 import { registerRampModule } from "../modules/ramp/api/registerRampModule.js";
 import { registerRampWebhookModule } from "../modules/ramp/api/registerRampWebhookModule.js";
@@ -44,6 +46,7 @@ export async function registerAllModules(
       await registerSellerModule(scope, deps);
       await registerWalletModule(scope, deps);
       await registerReceivableModule(scope, deps);
+      await registerOfferModule(scope, deps);
       await registerInvestorModule(scope, deps);
     },
     { prefix: "" },
@@ -54,6 +57,7 @@ export async function registerAllModules(
     async (scope) => {
       scope.addHook("preHandler", requireDupplyApiKey(deps.config));
       await registerReceivableInternalModule(scope, deps);
+      await registerOfferInternalModule(scope, deps);
       await registerRampModule(scope, deps);
       await registerRegistryModule(scope, deps);
     },

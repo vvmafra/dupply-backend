@@ -1,6 +1,6 @@
 import { OFFER_ERROR_CODES, OfferError } from "./errors.js";
 import { OFFER_STATUS } from "./transitions.js";
-import type { OfferRiskLevel, OfferStatus } from "./types.js";
+import type { OfferRiskLevel, OfferSettlementDistribution, OfferStatus } from "./types.js";
 
 export type OfferStructureInput = {
   faceValueCents: number;
@@ -12,10 +12,22 @@ export type OfferStructureInput = {
   fidcReturnBps: number;
 };
 
+export type OfferStructureFromSpreadInput = {
+  faceValueCents: number;
+  targetFundingCents: number;
+  minRetailFundingCents: number;
+  quotaPriceCents: number;
+  totalDiscountBps: number;
+  platformSpreadBps: number;
+  fidcReturnBps?: number;
+};
+
 export type OfferStructureResult = {
   totalQuotas: number;
   retailCapCents: number;
   subQuotaRemainderCents: number;
+  investorReturnBps: number;
+  fidcReturnBps: number;
   platformSpreadBps: number;
 };
 
@@ -81,8 +93,41 @@ export function computeOfferStructure(input: OfferStructureInput): OfferStructur
     totalQuotas,
     retailCapCents,
     subQuotaRemainderCents,
+    investorReturnBps,
+    fidcReturnBps,
     platformSpreadBps,
   };
+}
+
+/**
+ * Primary creation entrypoint: Admin specifies `platformSpreadBps`, and the backend
+ * derives `investorReturnBps = totalDiscountBps - platformSpreadBps`.
+ */
+export function computeOfferStructureFromSpread(
+  input: OfferStructureFromSpreadInput,
+): OfferStructureResult {
+  const { totalDiscountBps, platformSpreadBps, fidcReturnBps } = input;
+  if (
+    !Number.isInteger(totalDiscountBps) ||
+    !Number.isInteger(platformSpreadBps) ||
+    platformSpreadBps < 0 ||
+    platformSpreadBps > totalDiscountBps
+  ) {
+    throw new OfferError(OFFER_ERROR_CODES.INVALID_PLATFORM_SPREAD);
+  }
+
+  const investorReturnBps = totalDiscountBps - platformSpreadBps;
+  const effectiveFidcBps = fidcReturnBps ?? investorReturnBps;
+
+  return computeOfferStructure({
+    faceValueCents: input.faceValueCents,
+    targetFundingCents: input.targetFundingCents,
+    minRetailFundingCents: input.minRetailFundingCents,
+    quotaPriceCents: input.quotaPriceCents,
+    totalDiscountBps,
+    investorReturnBps,
+    fidcReturnBps: effectiveFidcBps,
+  });
 }
 
 export function mapRiskScoreToLevel(score?: number | null): OfferRiskLevel {
@@ -145,7 +190,68 @@ export function resolveOfferClose(input: {
   };
 }
 
+/**
+ * "Jeito A" deterministic integer settlement distribution using BigInt:
+ * - On maturity, payer (or seller via co-obligation) pays `faceValueCents`.
+ * - Retail & FIDC each receive their exact principal + proportional discount slice (`bps` of face share).
+ * - Remainder goes to Dupply (`platformSpreadCents`), absorbing any sub-cent floor rounding dust so
+ *   `retailTotalCents + fidcTotalCents + platformSpreadCents === faceValueCents` always holds.
+ */
+export function calculateSettlementDistribution(input: {
+  faceValueCents: number;
+  targetFundingCents: number;
+  fundedCents: number;
+  fidcBackfillCents: number;
+  investorReturnBps: number;
+  fidcReturnBps: number;
+}): OfferSettlementDistribution {
+  const {
+    faceValueCents,
+    targetFundingCents,
+    fundedCents,
+    fidcBackfillCents,
+    investorReturnBps,
+    fidcReturnBps,
+  } = input;
+
+  if (
+    targetFundingCents <= 0 ||
+    faceValueCents < targetFundingCents ||
+    fundedCents + fidcBackfillCents !== targetFundingCents
+  ) {
+    throw new OfferError(OFFER_ERROR_CODES.INVALID_OFFER_ECONOMICS);
+  }
+
+  const faceBn = BigInt(faceValueCents);
+  const targetBn = BigInt(targetFundingCents);
+
+  const retailYieldCents = Number(
+    (faceBn * BigInt(fundedCents) * BigInt(investorReturnBps)) / (targetBn * 10000n),
+  );
+  const fidcYieldCents = Number(
+    (faceBn * BigInt(fidcBackfillCents) * BigInt(fidcReturnBps)) / (targetBn * 10000n),
+  );
+
+  const retailTotalCents = fundedCents + retailYieldCents;
+  const fidcTotalCents = fidcBackfillCents + fidcYieldCents;
+  const platformSpreadCents = faceValueCents - (retailTotalCents + fidcTotalCents);
+
+  if (platformSpreadCents < 0) {
+    throw new OfferError(OFFER_ERROR_CODES.INVALID_OFFER_ECONOMICS);
+  }
+
+  return {
+    totalPaidCents: faceValueCents,
+    retailPrincipalCents: fundedCents,
+    retailYieldCents,
+    retailTotalCents,
+    fidcPrincipalCents: fidcBackfillCents,
+    fidcYieldCents,
+    fidcTotalCents,
+    platformSpreadCents,
+  };
+}
+
 export function isClosingOutcomeStatus(status: OfferStatus): boolean {
   return status === OFFER_STATUS.FAILED || status === OFFER_STATUS.FUNDED;
 }
-

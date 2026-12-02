@@ -3,6 +3,9 @@ import type { Db } from "../infra/database/index.js";
 import type { Gateways } from "../infra/gateways/factories/createGateways.js";
 import type { NotifyPayerReceivableConfirmedInput } from "../modules/payer/application/ports/receivableNotification.js";
 import { notifyPayerReceivableConfirmed as defaultNotifyPayerReceivableConfirmed } from "../modules/payer/application/ports/receivableNotification.js";
+import type { RefundOfferInvestmentsInput } from "../modules/offer/application/ports/offerRefundPort.js";
+import { defaultRefundOfferInvestments } from "../modules/offer/application/ports/offerRefundPort.js";
+import type { TxExec } from "../infra/database/transaction.js";
 
 /** Composition root: passed into application-layer handlers (commands / queries). */
 export type AppDeps = {
@@ -17,6 +20,12 @@ export type AppDeps = {
     deps: AppDeps,
     input: NotifyPayerReceivableConfirmedInput,
   ) => Promise<void>;
+  /** Cross-module transactional port: offer (MAR-8) -> investor/offer_investments (MAR-9) refund hook. */
+  refundOfferInvestments?: (
+    tx: Db,
+    exec: TxExec,
+    input: RefundOfferInvestmentsInput,
+  ) => void;
 };
 
 /** Build AppDeps with composition-root defaults (payer notification stub, etc.). */
@@ -26,6 +35,7 @@ export function createAppDeps(input: {
   gateways: Gateways;
   logger?: AppDeps["logger"];
   notifyPayerReceivableConfirmed?: AppDeps["notifyPayerReceivableConfirmed"];
+  refundOfferInvestments?: AppDeps["refundOfferInvestments"];
 }): AppDeps {
   return {
     db: input.db,
@@ -34,5 +44,7 @@ export function createAppDeps(input: {
     logger: input.logger,
     notifyPayerReceivableConfirmed:
       input.notifyPayerReceivableConfirmed ?? defaultNotifyPayerReceivableConfirmed,
+    refundOfferInvestments:
+      input.refundOfferInvestments ?? defaultRefundOfferInvestments,
   };
 }

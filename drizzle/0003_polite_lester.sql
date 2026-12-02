@@ -1,0 +1,2 @@
+ALTER TABLE `offers` ADD `idempotency_key` text;--> statement-breakpoint
+CREATE UNIQUE INDEX `offers_idempotency_key_unique` ON `offers` (`idempotency_key`) WHERE "offers"."idempotency_key" IS NOT NULL;

@@ -63,9 +63,15 @@ export function assertOfferTransition(
   }
 
   if (from === OFFER_STATUS.PENDING_ONCHAIN) {
-    if (to === OFFER_STATUS.OPEN || to === OFFER_STATUS.FAILED) {
+    if (to === OFFER_STATUS.OPEN) {
       if (actor.kind !== "system") {
         throw new OfferTransitionError("system_actor_required");
+      }
+      return;
+    }
+    if (to === OFFER_STATUS.FAILED) {
+      if (!isAdminOrSystem(actor)) {
+        throw new OfferTransitionError("admin_or_system_required");
       }
       return;
     }

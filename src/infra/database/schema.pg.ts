@@ -362,6 +362,7 @@ export const offers = pgTable(
       .notNull()
       .references(() => receivables.id),
     attemptNumber: integer("attempt_number").notNull().default(1),
+    idempotencyKey: text("idempotency_key"),
     createdByAccountId: text("created_by_account_id").references(() => accounts.id),
     tradeBillChainRecordId: text("trade_bill_chain_record_id").references(
       () => tradeBillChainRecords.id,
@@ -407,6 +408,9 @@ export const offers = pgTable(
     uniqueIndex("offers_onchain_trade_bill_id_unique")
       .on(t.onchainTradeBillId)
       .where(sql`${t.onchainTradeBillId} IS NOT NULL`),
+    uniqueIndex("offers_idempotency_key_unique")
+      .on(t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} IS NOT NULL`),
     uniqueIndex("offers_receivable_attempt_unique")
       .on(t.receivableId, t.attemptNumber)
       .where(sql`${t.deletedAt} IS NULL`),

@@ -1,12 +1,32 @@
 import { and, eq, isNull } from "drizzle-orm";
 
 import type { AppDeps } from "../../../compose/deps.js";
-import { offers } from "../../../infra/database/schema.runtime.js";
+import type { Db } from "../../../infra/database/index.js";
+import { offers, receivables } from "../../../infra/database/schema.runtime.js";
+import type { TxExec } from "../../../infra/database/transaction.js";
 import { toReais } from "../../../shared/money.js";
+import { appendStatusHistory as appendReceivableStatusHistory } from "../../receivable/application/receivableHelpers.js";
+import {
+  assertReceivableTransition,
+  type ReceivableStatus,
+} from "../../receivable/domain/transitions.js";
 import { OFFER_ERROR_CODES, OfferError } from "../domain/errors.js";
-import type { OfferRiskLevel, OfferRow, OfferStatus, OfferStatusEvent } from "../domain/types.js";
+import type {
+  OfferRiskLevel,
+  OfferRow,
+  OfferStatus,
+  OfferStatusEvent,
+  PublicOfferRow,
+} from "../domain/types.js";
 
 export type OfferDbRow = typeof offers.$inferSelect;
+export type ReceivableForOfferRow = typeof receivables.$inferSelect;
+
+export type OfferCommandResponse = {
+  idempotentReplay: boolean;
+  message?: string;
+  offer: OfferRow;
+};
 
 export function parseOfferStatusHistory(raw: string | null): OfferStatusEvent[] {
   if (!raw) return [];
@@ -60,6 +80,7 @@ export function mapOfferRow(row: OfferDbRow): OfferRow {
     id: row.id,
     receivableId: row.receivableId,
     attemptNumber: row.attemptNumber,
+    idempotencyKey: row.idempotencyKey ?? null,
     createdByAccountId: row.createdByAccountId ?? null,
     tradeBillChainRecordId: row.tradeBillChainRecordId ?? null,
     onchainTradeBillId: row.onchainTradeBillId ?? null,
@@ -91,6 +112,32 @@ export function mapOfferRow(row: OfferDbRow): OfferRow {
   };
 }
 
+export function mapPublicOfferRow(row: OfferDbRow): PublicOfferRow {
+  const mapped = mapOfferRow(row);
+  return {
+    id: mapped.id,
+    attemptNumber: mapped.attemptNumber,
+    onchainTradeBillId: mapped.onchainTradeBillId,
+    faceValue: mapped.faceValue,
+    targetFunding: mapped.targetFunding,
+    minRetailFunding: mapped.minRetailFunding,
+    quotaPrice: mapped.quotaPrice,
+    totalQuotas: mapped.totalQuotas,
+    quotasSold: mapped.quotasSold,
+    remainingQuotas: mapped.remainingQuotas,
+    funded: mapped.funded,
+    fidcBackfill: mapped.fidcBackfill,
+    estimatedInvestorReturnBps: mapped.investorReturnBps,
+    riskScoreSnapshot: mapped.riskScoreSnapshot,
+    riskLevel: mapped.riskLevel,
+    fundingStartsAt: mapped.fundingStartsAt,
+    fundingDeadlineAt: mapped.fundingDeadlineAt,
+    closedAt: mapped.closedAt,
+    status: mapped.status,
+    createdAt: mapped.createdAt,
+  };
+}
+
 export async function loadOfferOrThrow(deps: AppDeps, offerId: string): Promise<OfferDbRow> {
   const [row] = await deps.db
     .select()
@@ -103,13 +150,70 @@ export async function loadOfferOrThrow(deps: AppDeps, offerId: string): Promise<
   return row;
 }
 
+export async function loadReceivableForOfferOrThrow(
+  deps: AppDeps,
+  receivableId: string,
+): Promise<ReceivableForOfferRow> {
+  const [row] = await deps.db
+    .select()
+    .from(receivables)
+    .where(and(eq(receivables.id, receivableId), isNull(receivables.deletedAt)))
+    .limit(1);
+  if (!row) {
+    throw new OfferError(OFFER_ERROR_CODES.RECEIVABLE_NOT_FOUND);
+  }
+  return row;
+}
+
+/**
+ * Enqueues a validated receivable status sync + immutable audit log event inside an Offer transaction.
+ */
+export function enqueueReceivableSyncInTx(
+  tx: Db,
+  exec: TxExec,
+  input: {
+    receivable: ReceivableForOfferRow;
+    toStatus: ReceivableStatus;
+    now: Date;
+    metadata?: Record<string, unknown>;
+  },
+): void {
+  const fromStatus = input.receivable.status as ReceivableStatus;
+  assertReceivableTransition(fromStatus, input.toStatus, { kind: "system" });
+
+  exec(
+    tx
+      .update(receivables)
+      .set({
+        status: input.toStatus,
+        statusHistory: appendReceivableStatusHistory(input.receivable.statusHistory, {
+          from: fromStatus,
+          to: input.toStatus,
+          actorKind: "system",
+          actorId: null,
+          actorRole: null,
+          timestamp: input.now.toISOString(),
+          metadata: input.metadata,
+        }),
+        updatedAt: input.now,
+      })
+      .where(eq(receivables.id, input.receivable.id)),
+  );
+}
+
 export function isOfferUniqueViolation(
   error: unknown,
-): "active_offer" | "attempt_number" | "onchain_id" | null {
+): "active_offer" | "attempt_number" | "onchain_id" | "idempotency_key" | null {
   if (!(error instanceof Error)) return null;
   const causeMsg = error.cause instanceof Error ? error.cause.message.toLowerCase() : "";
   const msg = `${error.message.toLowerCase()} ${causeMsg}`;
   if (!msg.includes("unique") && !msg.includes("constraint")) return null;
+  if (
+    msg.includes("offers_idempotency_key_unique") ||
+    msg.includes("offers.idempotency_key")
+  ) {
+    return "idempotency_key";
+  }
   if (
     msg.includes("offers_receivable_attempt_unique") ||
     msg.includes("offers.attempt_number")
@@ -130,4 +234,3 @@ export function isOfferUniqueViolation(
   }
   return "active_offer";
 }
-

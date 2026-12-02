@@ -17,6 +17,7 @@ export type OfferRow = {
   id: string;
   receivableId: string;
   attemptNumber: number;
+  idempotencyKey: string | null;
   createdByAccountId: string | null;
   tradeBillChainRecordId: string | null;
   onchainTradeBillId: string | null;
@@ -48,3 +49,39 @@ export type OfferRow = {
   deletedAt: Date | null;
 };
 
+/**
+ * Investor-safe offer projection: strips internal audit & counterparty links.
+ */
+export type PublicOfferRow = {
+  id: string;
+  attemptNumber: number;
+  onchainTradeBillId: string | null;
+  faceValue: number;
+  targetFunding: number;
+  minRetailFunding: number;
+  quotaPrice: number;
+  totalQuotas: number;
+  quotasSold: number;
+  remainingQuotas: number;
+  funded: number;
+  fidcBackfill: number;
+  estimatedInvestorReturnBps: number;
+  riskScoreSnapshot: number | null;
+  riskLevel: OfferRiskLevel;
+  fundingStartsAt: Date | null;
+  fundingDeadlineAt: Date;
+  closedAt: Date | null;
+  status: OfferStatus;
+  createdAt: Date;
+};
+
+export type OfferSettlementDistribution = {
+  totalPaidCents: number;
+  retailPrincipalCents: number;
+  retailYieldCents: number;
+  retailTotalCents: number;
+  fidcPrincipalCents: number;
+  fidcYieldCents: number;
+  fidcTotalCents: number;
+  platformSpreadCents: number;
+};
